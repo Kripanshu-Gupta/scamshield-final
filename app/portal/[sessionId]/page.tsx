@@ -541,11 +541,6 @@ function PortalContent({ sessionId }: Readonly<{ sessionId: string }>) {
                 Download incident summary
               </button>
             </div>
-
-            <div className="pt-2">
-              <p className="text-xs font-semibold text-[#1e3a5f] uppercase tracking-wide mb-3">Scam type details</p>
-              <PatternTabs patternKey={patternKey} />
-            </div>
           </div>
         )}
 

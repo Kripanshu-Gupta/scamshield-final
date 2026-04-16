@@ -23,7 +23,7 @@ ChartJS.register(
   PointElement, ArcElement, Tooltip, Legend, Filler
 );
 
-type Tab = 'overview' | 'displacement' | 'geo' | 'live';
+type Tab = 'overview' | 'displacement' | 'live';
 
 interface OverviewData {
   totalInterventions: number;
@@ -102,7 +102,6 @@ export default function DashboardPage() {
   const TABS: { key: Tab; label: string }[] = [
     { key: 'overview', label: 'Overview' },
     { key: 'displacement', label: 'Displacement' },
-    { key: 'geo', label: 'Geography' },
     { key: 'live', label: 'Live Feed' },
   ];
 
@@ -164,8 +163,7 @@ export default function DashboardPage() {
         ) : (
           <>
             {tab === 'overview' && <OverviewTab data={overview} />}
-            {tab === 'displacement' && <DisplacementTab data={displacement} onRefresh={fetchDisplacement} />}
-            {tab === 'geo' && <GeoTab data={geo} />}
+            {tab === 'displacement' && <DisplacementTab data={displacement} />}
             {tab === 'live' && (
               <div className="space-y-4">
                 <h2 className="text-lg font-bold text-[#1e3a5f]">Live Fraud Feed</h2>
@@ -264,34 +262,14 @@ function OverviewTab({ data }: Readonly<{ data: OverviewData | null }>) {
         </div>
       </div>
 
-      {/* Pattern breakdown */}
-      <div className="bg-white rounded-xl p-6 shadow border border-slate-200">
-        <h3 className="font-semibold text-[#1e3a5f] mb-4">Scam Pattern Breakdown</h3>
-        <div className="h-48">
-          {patternLabels.length > 0 ? (
-            <Bar
-              data={{
-                labels: patternLabels,
-                datasets: [{ data: patternCounts, backgroundColor: '#f59e0b', borderRadius: 4 }],
-              }}
-              options={{
-                ...CHART_OPTIONS_BASE,
-                indexAxis: 'y' as const,
-                scales: { x: { beginAtZero: true, ticks: { stepSize: 1 } } },
-              }}
-            />
-          ) : <NoData />}
-        </div>
-      </div>
-
       {/* Delay config */}
       <div className="bg-white rounded-xl p-6 shadow border border-slate-200">
         <h3 className="font-semibold text-[#1e3a5f] mb-4">Delay Configuration</h3>
         <div className="grid grid-cols-3 gap-4">
           {[
-            { level: 'HIGH', time: '10 min', color: 'bg-red-100 text-red-700 border-red-200' },
-            { level: 'MEDIUM', time: '7 min', color: 'bg-amber-100 text-amber-700 border-amber-200' },
-            { level: 'LOW', time: '5 min', color: 'bg-green-100 text-green-700 border-green-200' },
+            { level: 'HIGH', time: '2 min', color: 'bg-red-100 text-red-700 border-red-200' },
+            { level: 'MEDIUM', time: '1 min 30 sec', color: 'bg-amber-100 text-amber-700 border-amber-200' },
+            { level: 'LOW', time: '1 min', color: 'bg-green-100 text-green-700 border-green-200' },
           ].map((d) => (
             <div key={d.level} className={`rounded-xl p-4 border text-center ${d.color}`}>
               <p className="font-bold text-lg">{d.time}</p>
@@ -304,59 +282,7 @@ function OverviewTab({ data }: Readonly<{ data: OverviewData | null }>) {
   );
 }
 
-function DisplacementTab({ data, onRefresh }: Readonly<{ data: DisplacementData | null; onRefresh: () => Promise<void> }>) {
-  // Form state
-  const [form, setForm] = useState({
-    cardholder_name: '', mobile_number: '', card_value: '',
-    card_type: 'Visa Gift Card', scam_pattern: 'IRS_IMPERSONATION',
-    risk_level: 'HIGH', retailer_name: '', retailer_city: '',
-  });
-  const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<{ isDisplaced: boolean; message: string } | null>(null);
-  const [formError, setFormError] = useState('');
-
-  const CARD_TYPES = ['Visa Gift Card', 'Mastercard Gift Card', 'American Express Gift Card', 'Google Play', 'Apple iTunes', 'Steam', 'eBay'];
-  const SCAM_PATTERNS = [
-    { value: 'IRS_IMPERSONATION', label: 'IRS Impersonation' },
-    { value: 'SSN_SCAM', label: 'SSN Scam' },
-    { value: 'GRANDPARENT_SCAM', label: 'Grandparent Scam' },
-    { value: 'TECH_SUPPORT_SCAM', label: 'Tech Support' },
-    { value: 'UTILITY_THREAT', label: 'Utility Threat' },
-    { value: 'ROMANCE_SCAM', label: 'Romance Scam' },
-    { value: 'LOTTERY_SCAM', label: 'Lottery Scam' },
-    { value: 'GOVERNMENT_GRANT', label: 'Government Grant' },
-    { value: 'INVESTMENT_SCAM', label: 'Investment Scam' },
-    { value: 'NORMAL', label: 'Unknown / Other' },
-  ];
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setFormError('');
-    setResult(null);
-    if (!form.mobile_number.trim()) { setFormError('Mobile number is required'); return; }
-    if (!form.card_value || Number(form.card_value) <= 0) { setFormError('Enter a valid card value'); return; }
-    setSubmitting(true);
-    try {
-      const res = await fetch('/api/transactions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...form,
-          card_value: Number(form.card_value),
-        }),
-      });
-      const json = await res.json() as { isDisplaced?: boolean; message?: string; error?: string };
-      if (!res.ok) { setFormError(json.error ?? 'Submission failed'); return; }
-      setResult({ isDisplaced: json.isDisplaced ?? false, message: json.message ?? '' });
-      // Refresh displacement metrics
-      await onRefresh();
-    } catch {
-      setFormError('Network error — try again');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
+function DisplacementTab({ data }: Readonly<{ data: DisplacementData | null }>) {
   if (!data) return <NoData />;
 
   const trendLabels = data.trend.map((t) => t.label);
@@ -382,106 +308,6 @@ function DisplacementTab({ data, onRefresh }: Readonly<{ data: DisplacementData 
           <p className="text-4xl font-black text-red-500">{data.currentRate}%</p>
           <p className="text-[#1e3a5f]/40 text-xs mt-1">Displaced / Total flagged × 100</p>
         </div>
-      </div>
-
-      {/* Simulation form */}
-      <div className="bg-white rounded-xl p-6 shadow border border-blue-100">
-        <h3 className="font-semibold text-[#1e3a5f] mb-1">Simulate Fraud Transaction</h3>
-        <p className="text-[#1e3a5f]/50 text-xs mb-4">
-          Enter customer details. If the same mobile number appears again within 24 hours, it is automatically marked as <strong>displaced</strong>.
-        </p>
-
-        {result && (
-          <div className={`mb-4 rounded-xl px-4 py-3 text-sm font-semibold border ${
-            result.isDisplaced
-              ? 'bg-red-50 border-red-200 text-red-700'
-              : 'bg-green-50 border-green-200 text-green-700'
-          }`}>
-            {result.isDisplaced ? '⚠ ' : '✓ '}{result.message}
-          </div>
-        )}
-        {formError && (
-          <div className="mb-4 rounded-xl px-4 py-3 text-sm font-semibold border bg-red-50 border-red-200 text-red-700">
-            {formError}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">Customer Name</label>
-            <input
-              type="text" placeholder="e.g. Jane Doe" maxLength={100}
-              value={form.cardholder_name}
-              onChange={(e) => setForm((f) => ({ ...f, cardholder_name: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">Mobile Number <span className="text-red-500">*</span></label>
-            <input
-              type="tel" placeholder="e.g. 555-123-4567" maxLength={20} required
-              value={form.mobile_number}
-              onChange={(e) => setForm((f) => ({ ...f, mobile_number: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">Card Value ($) <span className="text-red-500">*</span></label>
-            <input
-              type="number" placeholder="e.g. 100" min={1} max={10000} required
-              value={form.card_value}
-              onChange={(e) => setForm((f) => ({ ...f, card_value: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">Card Type</label>
-            <select value={form.card_type} onChange={(e) => setForm((f) => ({ ...f, card_type: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30">
-              {CARD_TYPES.map((c) => <option key={c}>{c}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">Scam Pattern</label>
-            <select value={form.scam_pattern} onChange={(e) => setForm((f) => ({ ...f, scam_pattern: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30">
-              {SCAM_PATTERNS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">Risk Level</label>
-            <select value={form.risk_level} onChange={(e) => setForm((f) => ({ ...f, risk_level: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30">
-              <option value="HIGH">HIGH</option>
-              <option value="MEDIUM">MEDIUM</option>
-              <option value="LOW">LOW</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">Retailer Name</label>
-            <input
-              type="text" placeholder="e.g. CVS Pharmacy" maxLength={100}
-              value={form.retailer_name}
-              onChange={(e) => setForm((f) => ({ ...f, retailer_name: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#1e3a5f]/60 mb-1">City</label>
-            <input
-              type="text" placeholder="e.g. New York" maxLength={100}
-              value={form.retailer_city}
-              onChange={(e) => setForm((f) => ({ ...f, retailer_city: e.target.value }))}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm text-[#1e3a5f] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/30"
-            />
-          </div>
-          <div className="flex items-end">
-            <button type="submit" disabled={submitting}
-              className="w-full bg-[#1e3a5f] hover:bg-[#162d4a] disabled:opacity-50 text-white font-semibold py-2 px-4 rounded-lg text-sm transition-colors">
-              {submitting ? 'Submitting…' : 'Submit Transaction'}
-            </button>
-          </div>
-        </form>
       </div>
 
       {/* Before / After big stat cards */}
