@@ -12,6 +12,7 @@ CREATE TABLE transactions (
   card_number_hash     VARCHAR(64),
   cardholder_name      VARCHAR(100),
   cardholder_email     VARCHAR(255),
+  mobile_number        VARCHAR(20),  -- used for displacement detection (same user retry)
   card_expiry          VARCHAR(7),  -- MM/YY
 
   -- Transaction details

@@ -37,6 +37,7 @@ export default function PayPage() {
   const [amount,      setAmount]      = useState('');
   const [cardType,    setCardType]    = useState(CARD_TYPES[0]);
   const [retailer,    setRetailer]    = useState(RETAILER_NAMES[0]);
+  const [cardNumber,  setCardNumber]  = useState('');
   const [txnResult,   setTxnResult]   = useState<TxnResult | null>(null);
   const [formError,   setFormError]   = useState('');
 
@@ -53,8 +54,37 @@ export default function PayPage() {
     }
 
     setStage('processing');
+    const city = randomCity();
 
     try {
+      // Step 1: Card number lookup — if a specific card is entered, resolve its scam pattern first
+      let lookupPattern: string | null = null;
+      let lookupRiskLevel: string | null = null;
+      let lookupRiskScore: number | null = null;
+      let lookupDelay: number | null = null;
+      if (cardNumber.trim()) {
+        try {
+          const lr = await fetch('/api/transactions/lookup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ card_number: cardNumber.trim() }),
+          });
+          if (lr.ok) {
+            const ld = await lr.json() as {
+              is_fraud: boolean; scam_pattern?: string;
+              transaction?: { risk_level?: string; risk_score?: number; delay_seconds?: number };
+            };
+            if (ld.is_fraud) {
+              lookupPattern   = ld.scam_pattern ?? null;
+              lookupRiskLevel = ld.transaction?.risk_level ?? null;
+              lookupRiskScore = ld.transaction?.risk_score ?? null;
+              lookupDelay     = ld.transaction?.delay_seconds ?? null;
+            }
+          }
+        } catch { /* lookup failed — continue */ }
+      }
+
+      // Step 2: Original fraud detection via /api/transactions/check
       const res = await fetch('/api/transactions/check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -62,28 +92,76 @@ export default function PayPage() {
           card_value:    numVal,
           card_type:     cardType,
           retailer_name: retailer,
-          retailer_city: randomCity(),
+          retailer_city: city,
         }),
       });
 
       if (!res.ok) throw new Error('API error');
       const data = await res.json() as { is_fraud: boolean; transaction: TxnResult };
 
-      setTxnResult(data.transaction);
+      // Merge: card lookup overrides scam pattern / risk details if it matched a known card
+      const t = data.transaction;
+      const finalScam  = lookupPattern    ?? t.scam_pattern  ?? '';
+      const finalRisk  = lookupRiskLevel  ?? t.risk_level    ?? 'HIGH';
+      const finalScore = lookupRiskScore  ?? t.risk_score    ?? 0;
+      const finalDelay = lookupDelay      ?? t.delay_seconds ?? 360;
+      const isFraud    = data.is_fraud || lookupPattern !== null;
 
-      if (data.is_fraud) {
+      // Step 3: Auto-save to DB (fire-and-forget — don't block redirect)
+      let savedId  = t.id;
+      let savedRef = t.transaction_id;
+      try {
+        const sr = await fetch('/api/transactions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            card_value:    numVal,
+            card_type:     cardType,
+            retailer_name: retailer,
+            retailer_city: city,
+            is_fraud:      isFraud,
+            scam_pattern:  finalScam  || 'NORMAL',
+            risk_level:    finalRisk,
+            risk_score:    finalScore,
+            delay_seconds: finalDelay,
+            outcome:       isFraud ? 'ABANDONED' : 'ALLOWED',
+          }),
+        });
+        if (sr.ok) {
+          const sj = await sr.json() as { data?: { id?: string; transaction_id?: string } };
+          // Use real DB UUID for clerk outcome tracking
+          savedId  = sj.data?.id  ?? savedId;
+          savedRef = sj.data?.transaction_id ?? savedRef;
+        }
+      } catch { /* DB offline — use check API's mock ID */ }
+
+      const txn: TxnResult = {
+        id:             savedId,
+        transaction_id: savedRef,
+        card_value:     numVal,
+        card_type:      cardType,
+        risk_level:     finalRisk,
+        delay_seconds:  finalDelay,
+        retailer_name:  retailer,
+        retailer_city:  city,
+        scam_pattern:   finalScam,
+        risk_score:     finalScore,
+      };
+      setTxnResult(txn);
+
+      if (isFraud) {
         setStage('fraud');
         setTimeout(() => {
-          const t = data.transaction;
           const params = new URLSearchParams({
-            id:         t.id,
-            value:      String(t.card_value),
-            type:       t.card_type,
-            delay:      String(t.delay_seconds || 600),
-            risk:       t.risk_level || 'HIGH',
-            retailer:   t.retailer_name,
-            scam:       t.scam_pattern ?? '',
-            risk_score: String(t.risk_score ?? 0),
+            id:         txn.id,
+            value:      String(numVal),
+            type:       cardType,
+            delay:      String(finalDelay || 360),
+            risk:       finalRisk || 'HIGH',
+            retailer,
+            scam:       finalScam ?? '',
+            risk_score: String(finalScore ?? 0),
+            ref:        txn.transaction_id,
           });
           router.push(`/pos?${params.toString()}`);
         }, 2200);
@@ -92,17 +170,18 @@ export default function PayPage() {
       }
     } catch {
       // Offline / API failure: determine fraud locally and fall back to demo data
-      const numVal2 = parseFloat(amount);
-      const isFraud = numVal2 >= 200;
+      const isFraud = numVal >= 200;
       const mockTxn: TxnResult = {
-        id:            isFraud ? 'mock-fraud-001' : 'mock-normal-001',
-        transaction_id: `TXN-2026-${String(Math.floor(Math.random() * 99999)).padStart(5, '0')}`,
-        card_value:    numVal2,
-        card_type:     cardType,
-        risk_level:    numVal2 >= 500 ? 'HIGH' : isFraud ? 'MEDIUM' : 'LOW',
-        delay_seconds: numVal2 >= 500 ? 600 : isFraud ? 420 : 0,
-        retailer_name: retailer,
-        retailer_city: randomCity(),
+        id:             isFraud ? 'mock-fraud-001' : 'mock-normal-001',
+        transaction_id: `TXN-${Date.now()}`,
+        card_value:     numVal,
+        card_type:      cardType,
+        risk_level:     numVal >= 500 ? 'HIGH' : isFraud ? 'MEDIUM' : 'LOW',
+        delay_seconds:  numVal >= 500 ? 360 : isFraud ? 300 : 0,
+        retailer_name:  retailer,
+        retailer_city:  city,
+        scam_pattern:   'IRS_IMPERSONATION',
+        risk_score:     numVal >= 500 ? 920 : 750,
       };
       setTxnResult(mockTxn);
       if (isFraud) {
@@ -116,7 +195,7 @@ export default function PayPage() {
             risk:       mockTxn.risk_level,
             retailer:   mockTxn.retailer_name,
             scam:       'IRS_IMPERSONATION',
-            risk_score: String(numVal2 >= 500 ? 920 : 750),
+            risk_score: String(mockTxn.risk_score),
           });
           router.push(`/pos?${params.toString()}`);
         }, 2200);
@@ -129,6 +208,7 @@ export default function PayPage() {
   function resetForm() {
     setStage('form');
     setAmount('');
+    setCardNumber('');
     setTxnResult(null);
     setFormError('');
   }
@@ -238,6 +318,26 @@ export default function PayPage() {
                 <option key={r} value={r}>{r}</option>
               ))}
             </select>
+          </div>
+
+          {/* Card number (optional) */}
+          <div>
+            <label className="block text-slate-300 text-sm mb-1.5 font-medium">
+              Card Number <span className="text-slate-500 font-normal">(optional)</span>
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              placeholder="e.g. 4111 1111 1111 0001"
+              maxLength={23}
+              value={cardNumber}
+              onChange={(e) => setCardNumber(e.target.value.replace(/[^\d\s\-]/g, ''))}
+              className="w-full bg-[#1e293b] border border-slate-600 text-white rounded-xl px-4 py-3 text-sm font-mono focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 placeholder:text-slate-600"
+            />
+            <p className="text-slate-500 text-xs mt-1.5">
+              Demo fraud cards: <span className="text-amber-400 font-mono">4111 1111 1111 0001</span> (IRS) ·{' '}
+              <span className="text-amber-400 font-mono">5500 0000 0000 0001</span> (Phishing) · Any other number = normal
+            </p>
           </div>
 
           {/* Amount */}

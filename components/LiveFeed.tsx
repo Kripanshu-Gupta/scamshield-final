@@ -11,9 +11,11 @@ interface Transaction {
   scam_pattern: string;
   risk_level: string;
   outcome: string;
+  is_fraud: boolean;
+  card_value: number;
 }
 
-type Filter = 'all' | 'high' | 'abandoned' | 'overrides';
+type Filter = 'all' | 'fraud' | 'normal' | 'high' | 'abandoned' | 'overrides';
 
 export default function LiveFeed() {
   const [rows, setRows] = useState<Transaction[]>([]);
@@ -22,7 +24,7 @@ export default function LiveFeed() {
 
   const fetchData = useCallback(async () => {
     try {
-      const res = await fetch('/api/transactions?fraud=true&limit=50');
+      const res = await fetch('/api/transactions?limit=100');
       if (!res.ok) return;
       const json = await res.json();
       setRows(json.data || []);
@@ -40,15 +42,19 @@ export default function LiveFeed() {
   }, [fetchData]);
 
   const filtered = rows.filter((r) => {
-    if (filter === 'high') return r.risk_level === 'HIGH';
+    if (filter === 'fraud')     return r.is_fraud;
+    if (filter === 'normal')    return !r.is_fraud;
+    if (filter === 'high')      return r.risk_level === 'HIGH';
     if (filter === 'abandoned') return r.outcome === 'ABANDONED';
     if (filter === 'overrides') return r.outcome === 'OVERRIDE';
     return true;
   });
 
   const FILTERS: { key: Filter; label: string }[] = [
-    { key: 'all', label: 'All' },
-    { key: 'high', label: 'HIGH only' },
+    { key: 'all',       label: 'All' },
+    { key: 'fraud',     label: 'Fraud' },
+    { key: 'normal',    label: 'Normal' },
+    { key: 'high',      label: 'HIGH Risk' },
     { key: 'abandoned', label: 'Abandoned' },
     { key: 'overrides', label: 'Overrides' },
   ];
@@ -86,6 +92,7 @@ export default function LiveFeed() {
                 <th className="px-4 py-3 font-semibold">Pattern</th>
                 <th className="px-4 py-3 font-semibold">Risk</th>
                 <th className="px-4 py-3 font-semibold">Outcome</th>
+                <th className="px-4 py-3 font-semibold">Value</th>
                 <th className="px-4 py-3 font-semibold">Time</th>
               </tr>
             </thead>
@@ -101,7 +108,12 @@ export default function LiveFeed() {
                     {r.retailer_name}
                     <span className="block text-xs text-slate-400">{r.retailer_city}</span>
                   </td>
-                  <td className="px-4 py-3 text-slate-600">{patternLabel(r.scam_pattern)}</td>
+                  <td className="px-4 py-3 text-slate-600">
+                    {patternLabel(r.scam_pattern)}
+                    <span className={`block text-xs font-semibold mt-0.5 ${r.is_fraud ? 'text-red-500' : 'text-green-600'}`}>
+                      {r.is_fraud ? 'FRAUD' : 'NORMAL'}
+                    </span>
+                  </td>
                   <td className="px-4 py-3">
                     <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${riskBadge(r.risk_level)}`}>
                       {r.risk_level}
@@ -112,6 +124,7 @@ export default function LiveFeed() {
                       {r.outcome}
                     </span>
                   </td>
+                  <td className="px-4 py-3 text-slate-600 font-mono text-xs">${r.card_value ?? '—'}</td>
                   <td className="px-4 py-3 text-slate-400 text-xs whitespace-nowrap">{timeAgo(r.created_at)}</td>
                 </tr>
               ))}

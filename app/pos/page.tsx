@@ -1,11 +1,10 @@
 'use client';
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Shield, Phone, QrCode, ChevronRight, AlertTriangle } from 'lucide-react';
+import { Shield, Phone, QrCode, ChevronRight, AlertTriangle, Clock } from 'lucide-react';
 
 const CIRC = 2 * Math.PI * 70;
 
-// ── Per-scam messaging library ────────────────────────────────────────────────
 interface ScamInfo { name: string; tag: string; warning: string; steps: string[]; }
 
 const SCAM_LIBRARY: Record<string, ScamInfo> = {
@@ -32,22 +31,14 @@ const SCAM_LIBRARY: Record<string, ScamInfo> = {
 };
 
 const DEFAULT_SCAM: ScamInfo = {
-  name: 'Suspected Gift Card Fraud',
-  tag:  'RISK Team Alert',
+  name: 'Suspected Gift Card Fraud', tag: 'RISK Team Alert',
   warning: 'Our fraud detection systems have flagged this transaction. If someone is pressuring you to buy this card — a stranger, a caller, or an online contact — please pause and read the information below.',
   steps: ['Gift card payments to strangers are almost always scams.','Government agencies, utilities, and tech companies never ask for gift card payment.','Take your time — you are not in trouble.'],
 };
 
-const DEMO_TXN = {
-  id: 'demo', transaction_id: 'TXN-2026-00482',
-  card_value: 500, card_type: 'Visa Gift Card',
-  risk_level: 'HIGH', delay_seconds: 600, retailer_name: 'CVS Pharmacy',
-};
+const DEMO_TXN = { id: 'demo', transaction_id: 'TXN-2026-00482', card_value: 500, card_type: 'Visa Gift Card', risk_level: 'HIGH', delay_seconds: 360, retailer_name: 'CVS Pharmacy' };
 
-interface TxnData {
-  id: string; transaction_id: string; card_value: number;
-  card_type: string; risk_level: string; delay_seconds: number; retailer_name: string;
-}
+interface TxnData { id: string; transaction_id: string; card_value: number; card_type: string; risk_level: string; delay_seconds: number; retailer_name: string; }
 
 function PosScreen() {
   const searchParams = useSearchParams();
@@ -80,17 +71,16 @@ function PosScreen() {
   const [earlyClick,    setEarlyClick]    = useState(false);
   const [sessionId,     setSessionId]     = useState('demo-session');
 
-  // Create a real session so the portal receives this transaction's actual data
+  // Display timer: shorter time shown to customer (1–2 min based on risk)
+  // so they stay and read. Real timer (remaining) controls overrideReady.
+  const displayDelay = (urlRisk ?? DEMO_TXN.risk_level) === 'HIGH' ? 120 : 90; // 2 min HIGH, 1.5 min MEDIUM/LOW
+  const [displayRemaining, setDisplayRemaining] = useState(displayDelay);
+
   useEffect(() => {
     fetch('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        transactionId: txnId ?? '',
-        cardValue:     urlValue   ? Number(urlValue)   : DEMO_TXN.card_value,
-        retailerName:  urlRetailer ?? DEMO_TXN.retailer_name,
-        scamPattern:   urlScam    || 'NORMAL',
-      }),
+      body: JSON.stringify({ transactionId: txnId ?? '', cardValue: urlValue ? Number(urlValue) : DEMO_TXN.card_value, retailerName: urlRetailer ?? DEMO_TXN.retailer_name, scamPattern: urlScam || 'NORMAL' }),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((json: { sessionId?: string } | null) => { if (json?.sessionId) setSessionId(json.sessionId); })
@@ -105,40 +95,59 @@ function PosScreen() {
       .then((json) => {
         if (!json?.data) return;
         const d = json.data as TxnData;
-        setTxn({
-          id: d.id, transaction_id: d.transaction_id,
-          card_value:    urlValue ? Number(urlValue) : d.card_value,
-          card_type:     urlType  ?? d.card_type,
-          risk_level:    urlRisk  ?? d.risk_level,
-          delay_seconds: urlDelay ? Number(urlDelay) : (d.delay_seconds || 600),
-          retailer_name: urlRetailer ?? d.retailer_name,
-        });
-        if (!urlDelay) setRemaining(d.delay_seconds || 600);
+        setTxn({ id: d.id, transaction_id: d.transaction_id, card_value: urlValue ? Number(urlValue) : d.card_value, card_type: urlType ?? d.card_type, risk_level: urlRisk ?? d.risk_level, delay_seconds: urlDelay ? Number(urlDelay) : (d.delay_seconds || 360), retailer_name: urlRetailer ?? d.retailer_name });
+        if (!urlDelay) setRemaining(d.delay_seconds || 360);
       })
       .catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [txnId]);
 
+  // Real (hidden) timer — controls overrideReady
   useEffect(() => {
     if (remaining <= 0) { setOverrideReady(true); return; }
     const id = setInterval(() => setRemaining((r) => Math.max(0, r - 1)), 1000);
     return () => clearInterval(id);
   }, [remaining]);
 
-  const minutes    = Math.floor(remaining / 60);
-  const seconds    = remaining % 60;
-  const label      = `${minutes}:${String(seconds).padStart(2, '0')}`;
-  const progress   = txn.delay_seconds > 0 ? remaining / txn.delay_seconds : 0;
+  // Display (visible) timer — loops every 2 min until real timer expires
+  useEffect(() => {
+    if (overrideReady) return;
+    if (displayRemaining <= 0) {
+      // Loop: reset to full display delay
+      setDisplayRemaining(displayDelay);
+      return;
+    }
+    const id = setInterval(() => setDisplayRemaining((r) => Math.max(0, r - 1)), 1000);
+    return () => clearInterval(id);
+  }, [displayRemaining, overrideReady, displayDelay]);
+
+  const dispMin    = Math.floor(displayRemaining / 60);
+  const dispSec    = displayRemaining % 60;
+  const label      = displayRemaining > 0
+    ? `${dispMin}:${String(dispSec).padStart(2, '0')}`
+    : 'Verifying…';
+  // Ring progress based on display timer so it matches what's shown
+  const progress   = displayDelay > 0 ? displayRemaining / displayDelay : 0;
   const dashOffset = CIRC * (1 - progress);
+  // Override button label still uses real remaining
+  const realMin    = Math.floor(remaining / 60);
+  const realSec    = remaining % 60;
+  const realLabel  = `${realMin}:${String(realSec).padStart(2, '0')}`;
+
+  const portalUrl =
+    (typeof window !== 'undefined' ? window.location.origin : '') +
+    `/portal/${sessionId}?scam=${encodeURIComponent(urlScam)}&value=${txn.card_value}&retailer=${encodeURIComponent(txn.retailer_name)}`;
 
   if (overrideDone) {
     return (
-      <div className="min-h-screen bg-[#0a2540] flex items-center justify-center p-6">
-        <div className="bg-[#0d2d4a] border border-teal-800 rounded-2xl p-10 max-w-md w-full text-center shadow-xl">
-          <Shield className="text-teal-400 w-16 h-16 mx-auto mb-4" />
-          <h2 className="text-2xl font-bold text-white mb-2">Purchase Proceeding</h2>
-          <p className="text-slate-300 text-sm mb-6">Your purchase is now being processed. Please see the cashier.</p>
-          <a href="/" className="bg-teal-700 hover:bg-teal-600 text-white px-6 py-3 rounded-xl font-medium text-sm transition-colors inline-block">
+      <div className="min-h-screen bg-white flex items-center justify-center p-6">
+        <div className="bg-white border border-blue-100 rounded-2xl p-10 max-w-md w-full text-center shadow-xl">
+          <div className="bg-[#1e3a5f] rounded-full w-20 h-20 flex items-center justify-center mx-auto mb-5">
+            <Shield className="text-white w-10 h-10" />
+          </div>
+          <h2 className="text-2xl font-bold text-[#1e3a5f] mb-2">Purchase Proceeding</h2>
+          <p className="text-[#1e3a5f]/60 text-sm mb-6">Your purchase is now being processed. Please see the cashier.</p>
+          <a href="/" className="bg-[#1e3a5f] hover:bg-[#162d4a] text-white px-6 py-3 rounded-xl font-medium text-sm transition-colors inline-block">
             New transaction →
           </a>
         </div>
@@ -147,139 +156,147 @@ function PosScreen() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0a2540] text-white flex flex-col">
+    <div className="min-h-screen bg-white text-[#1e3a5f] flex flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-[#1a3a5c]">
+      <div className="bg-[#1e3a5f] flex items-center justify-between px-6 py-4 shadow-md">
         <div className="flex items-center gap-3">
-          <Shield className="text-teal-400 w-7 h-7" />
+          <div className="bg-white/15 rounded-lg p-2">
+            <Shield className="text-white w-6 h-6" />
+          </div>
           <div>
             <p className="font-bold text-lg text-white leading-tight">ScamShield protection active</p>
-            <p className="text-slate-400 text-sm">Your card activation is paused for your safety</p>
+            <p className="text-blue-200 text-sm">Your card activation is paused for your safety</p>
           </div>
         </div>
         <div className="text-right">
-          <span className="text-2xl font-bold text-teal-300">${txn.card_value.toFixed(2)}</span>
-          <p className="text-xs text-slate-400">{txn.card_type}</p>
+          <span className="text-2xl font-bold text-white">${txn.card_value.toFixed(2)}</span>
+          <p className="text-blue-200 text-xs">{txn.card_type}</p>
         </div>
       </div>
 
       <div className="flex flex-col lg:flex-row flex-1 gap-6 p-6 max-w-5xl mx-auto w-full">
         {/* Left column */}
-        <div className="flex-1 flex flex-col gap-6">
+        <div className="flex-1 flex flex-col gap-5">
 
           {/* Scam type banner */}
           {urlScam && (
-            <div className="bg-red-950/60 border border-red-800 rounded-2xl p-4 flex items-start gap-3">
-              <AlertTriangle className="text-red-400 w-5 h-5 flex-shrink-0 mt-0.5" />
+            <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3">
+              <div className="bg-red-100 rounded-full p-1.5 flex-shrink-0 mt-0.5">
+                <AlertTriangle className="text-red-600 w-4 h-4" />
+              </div>
               <div>
-                <p className="text-red-300 text-xs font-bold uppercase tracking-wider mb-0.5">{scamInfo.tag}</p>
-                <p className="text-white font-semibold text-sm">{scamInfo.name}</p>
-                <p className="text-red-200 text-xs mt-1 leading-relaxed">{scamInfo.warning}</p>
+                <p className="text-red-600 text-xs font-bold uppercase tracking-wider mb-0.5">{scamInfo.tag}</p>
+                <p className="text-[#1e3a5f] font-semibold text-sm">{scamInfo.name}</p>
+                <p className="text-[#1e3a5f]/60 text-xs mt-1 leading-relaxed">{scamInfo.warning}</p>
               </div>
             </div>
           )}
 
           {/* Timer */}
-          <div className="bg-[#0d2d4a] rounded-2xl p-8 flex flex-col items-center shadow-lg border border-[#1a3a5c]">
-            <p className="text-slate-400 text-sm mb-4 uppercase tracking-widest">Verification Timer</p>
+          <div className="bg-white rounded-2xl p-8 flex flex-col items-center shadow-sm border border-blue-100">
+            <div className="flex items-center gap-2 mb-4">
+              <Clock className="w-4 h-4 text-[#1e3a5f]/50" />
+              <p className="text-[#1e3a5f]/50 text-sm uppercase tracking-widest">Verification Timer</p>
+            </div>
             <div className="relative w-48 h-48">
               <svg className="w-full h-full -rotate-90" viewBox="0 0 160 160">
-                <circle cx="80" cy="80" r="70" fill="none" stroke="#1e3a5f" strokeWidth="10" />
+                <circle cx="80" cy="80" r="70" fill="none" stroke="#eff6ff" strokeWidth="10" />
                 <circle cx="80" cy="80" r="70" fill="none"
-                  stroke={txn.risk_level === 'HIGH' ? '#14b8a6' : '#f59e0b'}
+                  stroke={txn.risk_level === 'HIGH' ? '#1e3a5f' : '#f59e0b'}
                   strokeWidth="10" strokeLinecap="round"
                   strokeDasharray={CIRC} strokeDashoffset={dashOffset}
                   style={{ transition: 'stroke-dashoffset 0.9s linear' }}
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-5xl font-mono font-bold text-teal-300">{label}</span>
+                <span className="text-5xl font-mono font-bold text-[#1e3a5f]">{label}</span>
                 <span className={`text-xs mt-1 font-bold px-2 py-0.5 rounded-full ${
-                  txn.risk_level === 'HIGH'   ? 'bg-red-900 text-red-300' :
-                  txn.risk_level === 'MEDIUM' ? 'bg-amber-900 text-amber-300'
-                                              : 'bg-green-900 text-green-300'
+                  txn.risk_level === 'HIGH'   ? 'bg-red-100 text-red-700' :
+                  txn.risk_level === 'MEDIUM' ? 'bg-amber-100 text-amber-700'
+                                              : 'bg-green-100 text-green-700'
                 }`}>{txn.risk_level} RISK</span>
               </div>
             </div>
-            <p className="text-white font-semibold text-lg mt-5">Please read this carefully</p>
-            <p className="text-slate-400 text-sm text-center mt-2 max-w-xs">
+            <p className="text-[#1e3a5f] font-semibold text-lg mt-5">Please read this carefully</p>
+            <p className="text-[#1e3a5f]/50 text-sm text-center mt-2 max-w-xs">
               Your card activation is temporarily paused. This is for your protection — not a problem.
             </p>
           </div>
 
           {/* Scam-specific action steps */}
-          <div className="bg-[#0d2d4a] rounded-2xl p-6 shadow-lg border border-[#1a3a5c] space-y-3">
-            <p className="text-slate-300 text-sm font-semibold mb-1">What to do right now:</p>
+          <div className="bg-white rounded-2xl p-6 shadow-sm border border-blue-100 space-y-3">
+            <p className="text-[#1e3a5f] text-sm font-semibold">What to do right now:</p>
             {scamInfo.steps.map((step, i) => (
               <div key={i} className="flex items-start gap-3">
-                <span className={`w-5 h-5 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold mt-0.5 ${
-                  i === 0 ? 'bg-amber-500 text-black' : i === 1 ? 'bg-teal-600 text-white' : 'bg-blue-600 text-white'
+                <span className={`w-6 h-6 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold mt-0.5 ${
+                  i === 0 ? 'bg-[#1e3a5f] text-white' : i === 1 ? 'bg-blue-100 text-[#1e3a5f]' : 'bg-blue-50 text-[#1e3a5f]'
                 }`}>{i + 1}</span>
-                <p className="text-slate-300 text-sm leading-relaxed">{step}</p>
+                <p className="text-[#1e3a5f]/70 text-sm leading-relaxed">{step}</p>
               </div>
             ))}
           </div>
 
           {/* Helpline */}
-          <div className="bg-[#0d2d4a] rounded-2xl p-4 border border-[#1a3a5c] flex items-center gap-3 shadow">
-            <Phone className="text-teal-400 w-5 h-5 flex-shrink-0" />
-            <p className="text-sm text-slate-300">
-              <span className="text-white font-semibold">National Scam Helpline:</span>{' '}
-              <a href="tel:18773824357" className="text-teal-400 hover:underline">1-877-382-4357</a>
+          <div className="bg-blue-50 rounded-2xl p-4 border border-blue-100 flex items-center gap-3">
+            <div className="bg-[#1e3a5f] rounded-full p-2 flex-shrink-0">
+              <Phone className="text-white w-4 h-4" />
+            </div>
+            <p className="text-sm text-[#1e3a5f]">
+              <span className="font-semibold">National Scam Helpline:</span>{' '}
+              <a href="tel:18773824357" className="text-blue-600 hover:underline font-medium">1-877-382-4357</a>
             </p>
           </div>
         </div>
 
         {/* Right column */}
-        <div className="flex flex-col gap-6 w-full lg:w-72">
+        <div className="flex flex-col gap-5 w-full lg:w-72">
           {/* Transaction details */}
-          <div className="bg-[#0d2d4a] rounded-2xl p-5 border border-[#1a3a5c] shadow-lg">
-            <p className="text-slate-500 text-xs uppercase tracking-widest mb-3">Transaction Details</p>
+          <div className="bg-white rounded-2xl p-5 border border-blue-100 shadow-sm">
+            <p className="text-[#1e3a5f]/40 text-xs uppercase tracking-widest mb-3">Transaction Details</p>
             <div className="space-y-2 text-sm">
               <TxnRow label="Retailer"  value={txn.retailer_name} />
               <TxnRow label="Card type" value={txn.card_type} />
               <TxnRow label="Amount"    value={`$${txn.card_value.toFixed(2)}`} highlight />
               {urlRiskScore && (
                 <div className="flex justify-between items-center py-0.5">
-                  <span className="text-slate-400">Risk score</span>
-                  <span className="font-mono text-white font-semibold">
-                    {urlRiskScore}
-                    <span className="text-slate-500 font-normal">/1000</span>
-                  </span>
+                  <span className="text-[#1e3a5f]/50">Risk score</span>
+                  <span className="font-mono text-[#1e3a5f] font-semibold">{urlRiskScore}<span className="text-[#1e3a5f]/30 font-normal">/1000</span></span>
                 </div>
               )}
               <div className="flex justify-between items-center py-0.5">
-                <span className="text-slate-400">Decision</span>
+                <span className="text-[#1e3a5f]/50">Decision</span>
                 <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                  urlDecision === 'FLAG'
-                    ? 'bg-red-900 text-red-300'
-                    : 'bg-green-900 text-green-300'
+                  urlDecision === 'FLAG' ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'
                 }`}>{urlDecision}</span>
               </div>
-              <TxnRow label="Ref ID"    value={urlRef || txn.transaction_id} mono />
+              <TxnRow label="Ref ID" value={urlRef || txn.transaction_id} mono />
             </div>
           </div>
 
           {/* QR Code section */}
-          <div className="bg-[#0d2d4a] rounded-2xl p-6 flex flex-col items-center shadow-lg border border-[#1a3a5c]">
+          <div className="bg-white rounded-2xl p-6 flex flex-col items-center shadow-sm border border-blue-100">
             <div className="flex items-center gap-2 mb-3">
-              <QrCode className="text-teal-400 w-5 h-5" />
-              <p className="font-semibold text-white">Scan for help</p>
+              <QrCode className="text-[#1e3a5f] w-5 h-5" />
+              <p className="font-semibold text-[#1e3a5f]">Scan for help</p>
             </div>
-            <div className="bg-white rounded-xl p-3 mb-3"><QrCodeSvg /></div>
-            <p className="text-teal-400 text-xs font-mono">scamshield.bhn.com/help</p>
-            <p className="text-slate-400 text-xs mt-1 text-center">Opens on your phone — free, no login</p>
+            <div className="bg-[#1e3a5f] rounded-xl p-3 mb-3">
+              <div className="bg-white rounded-lg p-1">
+                <QrCodeSvg url={encodeURIComponent(portalUrl)} />
+              </div>
+            </div>
+            <p className="text-[#1e3a5f] text-xs font-semibold">Scan to open your private portal</p>
+            <p className="text-[#1e3a5f]/40 text-xs mt-1 text-center">Opens on your phone · free · no login</p>
             <a href={`/portal/${sessionId}?scam=${encodeURIComponent(urlScam)}&value=${txn.card_value}&retailer=${encodeURIComponent(txn.retailer_name)}`}
-              className="mt-3 w-full text-center bg-teal-600 hover:bg-teal-500 text-white rounded-lg py-2 text-sm font-medium transition-colors flex items-center justify-center gap-1">
+              className="mt-3 w-full text-center bg-[#1e3a5f] hover:bg-[#162d4a] text-white rounded-xl py-2.5 text-sm font-medium transition-colors flex items-center justify-center gap-1">
               Open portal <ChevronRight className="w-4 h-4" />
             </a>
           </div>
 
           {/* Override button */}
-          <div className="bg-[#0d2d4a] rounded-2xl p-5 border border-[#1a3a5c] shadow-lg">
-            <p className="text-slate-500 text-xs mb-3 text-center uppercase tracking-wide">Merchant override</p>
+          <div className="bg-white rounded-2xl p-5 border border-blue-100 shadow-sm">
+            <p className="text-[#1e3a5f]/40 text-xs mb-3 text-center uppercase tracking-wide">Merchant override</p>
             {earlyClick && (
-              <p className="text-amber-400 text-xs text-center mb-2">Please wait — the verification is still running.</p>
+              <p className="text-amber-600 text-xs text-center mb-2 bg-amber-50 rounded-lg p-2">Please wait — verification still running.</p>
             )}
             <button
               onClick={() => {
@@ -288,27 +305,27 @@ function PosScreen() {
               }}
               className={`w-full py-3 rounded-xl text-sm font-medium transition-all border ${
                 overrideReady
-                  ? 'border-slate-500 text-slate-300 hover:border-slate-300 hover:text-white cursor-pointer'
-                  : 'border-slate-700 text-slate-600 cursor-not-allowed'
+                  ? 'border-[#1e3a5f]/30 text-[#1e3a5f]/60 hover:border-[#1e3a5f] hover:text-[#1e3a5f] cursor-pointer'
+                  : 'border-blue-100 text-[#1e3a5f]/30 cursor-not-allowed bg-blue-50'
               }`}
             >
-              {overrideReady ? 'I understand the warning — this is a legitimate purchase' : `Override available in ${label}`}
+              {overrideReady ? 'I understand — this is a legitimate purchase' : `Override available in ${realLabel}`}
             </button>
           </div>
 
           {/* Clerk button */}
           {(() => {
             const p = new URLSearchParams();
-            if (txnId)     p.set('id',    txnId);
-            if (urlScam)   p.set('scam',  urlScam);
-            if (urlValue)  p.set('value', urlValue);
-            if (urlType)   p.set('type',  urlType);
-            if (urlDelay)  p.set('delay', urlDelay);
-            if (urlRisk)   p.set('risk',  urlRisk);
+            if (txnId)    p.set('id',    txnId);
+            if (urlScam)  p.set('scam',  urlScam);
+            if (urlValue) p.set('value', urlValue);
+            if (urlType)  p.set('type',  urlType);
+            if (urlDelay) p.set('delay', urlDelay);
+            if (urlRisk)  p.set('risk',  urlRisk);
             return (
-              <a href={`/clerk?${p.toString()}`} className="bg-amber-600 hover:bg-amber-500 transition-colors rounded-2xl p-4 text-center shadow-lg border border-amber-700">
+              <a href={`/clerk?${p.toString()}`} className="bg-amber-500 hover:bg-amber-600 transition-colors rounded-2xl p-4 text-center shadow-sm border border-amber-400">
                 <p className="text-white font-semibold text-sm">Cashier terminal →</p>
-                <p className="text-amber-200 text-xs mt-1">Staff-only view</p>
+                <p className="text-amber-100 text-xs mt-1">Staff-only view</p>
               </a>
             );
           })()}
@@ -317,19 +334,19 @@ function PosScreen() {
 
       {/* Override Modal */}
       {showModal && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-6">
-          <div className="bg-[#0d2d4a] border border-slate-600 rounded-2xl max-w-md w-full p-8 shadow-2xl">
-            <h2 className="text-white text-2xl font-bold mb-3">Are you sure?</h2>
-            <p className="text-slate-300 text-sm leading-relaxed mb-6">
+        <div className="fixed inset-0 bg-[#1e3a5f]/60 backdrop-blur-sm flex items-center justify-center z-50 p-6">
+          <div className="bg-white rounded-2xl max-w-md w-full p-8 shadow-2xl border border-blue-100">
+            <h2 className="text-[#1e3a5f] text-2xl font-bold mb-3">Are you sure?</h2>
+            <p className="text-[#1e3a5f]/60 text-sm leading-relaxed mb-6">
               You have read our warning. If you still want to buy this card, we will allow it. But please — if anyone on the phone told you to do this, hang up first.
             </p>
             <div className="flex flex-col gap-3">
               <button onClick={() => { setShowModal(false); setOverrideDone(true); }}
-                className="w-full py-3 bg-red-700 hover:bg-red-600 text-white rounded-xl font-medium transition-colors">
+                className="w-full py-3 bg-red-600 hover:bg-red-700 text-white rounded-xl font-medium transition-colors">
                 Yes, proceed with purchase
               </button>
               <button onClick={() => setShowModal(false)}
-                className="w-full py-3 bg-teal-700 hover:bg-teal-600 text-white rounded-xl font-medium transition-colors">
+                className="w-full py-3 bg-[#1e3a5f] hover:bg-[#162d4a] text-white rounded-xl font-medium transition-colors">
                 Cancel — I want to think about this
               </button>
             </div>
@@ -343,31 +360,26 @@ function PosScreen() {
 function TxnRow({ label, value, highlight = false, mono = false }: Readonly<{ label: string; value: string; highlight?: boolean; mono?: boolean }>) {
   return (
     <div className="flex justify-between gap-2">
-      <span className="text-slate-400 flex-shrink-0">{label}</span>
-      <span className={`font-medium text-right ${highlight ? 'text-teal-300 font-bold' : 'text-white'} ${mono ? 'font-mono text-xs' : ''}`}>{value}</span>
+      <span className="text-[#1e3a5f]/50 flex-shrink-0">{label}</span>
+      <span className={`font-medium text-right ${highlight ? 'text-[#1e3a5f] font-bold' : 'text-[#1e3a5f]'} ${mono ? 'font-mono text-xs' : ''}`}>{value}</span>
     </div>
   );
 }
 
-function QrCodeSvg() {
-  return (
-    <svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
-      <rect width="120" height="120" fill="white" />
-      <rect x="10" y="10" width="35" height="35" fill="black" rx="2" /><rect x="15" y="15" width="25" height="25" fill="white" rx="1" /><rect x="20" y="20" width="15" height="15" fill="black" rx="1" />
-      <rect x="75" y="10" width="35" height="35" fill="black" rx="2" /><rect x="80" y="15" width="25" height="25" fill="white" rx="1" /><rect x="85" y="20" width="15" height="15" fill="black" rx="1" />
-      <rect x="10" y="75" width="35" height="35" fill="black" rx="2" /><rect x="15" y="80" width="25" height="25" fill="white" rx="1" /><rect x="20" y="85" width="15" height="15" fill="black" rx="1" />
-      <rect x="55" y="55" width="4" height="4" fill="black" /><rect x="63" y="55" width="4" height="4" fill="black" /><rect x="71" y="55" width="4" height="4" fill="black" />
-      <rect x="55" y="63" width="4" height="4" fill="black" /><rect x="67" y="63" width="4" height="4" fill="black" /><rect x="71" y="63" width="4" height="4" fill="black" />
-      <rect x="59" y="67" width="4" height="4" fill="black" /><rect x="55" y="71" width="4" height="4" fill="black" /><rect x="63" y="71" width="4" height="4" fill="black" /><rect x="71" y="71" width="4" height="4" fill="black" />
-    </svg>
-  );
+function QrCodeSvg({ url }: { url?: string }) {
+  const target = url ? decodeURIComponent(url) : 'https://reportfraud.ftc.gov/';
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(target)}`;
+  return <img src={qrUrl} alt={`QR code linking to ${target}`} width={200} height={200} className="block" />;
 }
 
 export default function PosPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen bg-[#0a2540] flex items-center justify-center">
-        <Shield className="text-teal-400 w-14 h-14 animate-pulse" />
+      <div className="min-h-screen bg-white flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-10 h-10 border-4 border-[#1e3a5f] border-t-transparent rounded-full animate-spin" />
+          <p className="text-[#1e3a5f]/60 text-sm">Loading…</p>
+        </div>
       </div>
     }>
       <PosScreen />

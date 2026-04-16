@@ -37,6 +37,8 @@ export async function GET() {
     return NextResponse.json({
       baselineRate: 67,
       currentRate,
+      totalFlagged: totalFraud,
+      displaced: displacedCount,
       trend: [
         { label: 'Week 1', value: 65 },
         { label: 'Week 2', value: 68 },

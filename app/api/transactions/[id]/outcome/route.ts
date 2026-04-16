@@ -12,7 +12,7 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
   }
 
-  let body: { outcome?: string };
+  let body: { outcome?: string; card_value?: number; card_type?: string; risk_level?: string; scam_pattern?: string; retailer_name?: string; retailer_city?: string };
   try {
     body = await request.json();
   } catch {
@@ -25,13 +25,45 @@ export async function POST(
   }
 
   try {
+    // Try to update existing row first
     const result = await pool.query(
-      `UPDATE transactions SET outcome = $1 WHERE id = $2 OR transaction_id = $2 RETURNING *`,
+      `UPDATE transactions SET outcome = $1 WHERE id::text = $2 OR transaction_id = $2 RETURNING *`,
       [outcome, id]
     );
+
     if (result.rowCount === 0) {
-      return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      // No existing row — insert a new completed transaction record so it shows in dashboard
+      const isFraud  = outcome !== 'ALLOWED';
+      const riskLevel = (body.risk_level ?? 'HIGH').toUpperCase();
+      const riskScore = riskLevel === 'HIGH' ? 850 : riskLevel === 'MEDIUM' ? 550 : 250;
+      const insert = await pool.query(
+        `INSERT INTO transactions (
+          transaction_id, card_type, card_value, retailer_name, retailer_city,
+          risk_score, risk_level, decision, risk_flagged, is_fraud, scam_pattern,
+          outcome, delay_seconds, displaced_within_24h, risk_factors
+        ) VALUES (
+          $1, $2, $3, $4, $5,
+          $6, $7, $8, $9, $10, $11,
+          $12, 0, false, '{}'
+        ) RETURNING *`,
+        [
+          id,
+          body.card_type    ?? 'Gift Card',
+          body.card_value   ?? 0,
+          body.retailer_name ?? 'Store',
+          body.retailer_city ?? 'Unknown',
+          riskScore,
+          riskLevel,
+          isFraud ? 'FLAG' : 'ALLOW',
+          isFraud,
+          isFraud,
+          body.scam_pattern ?? 'NORMAL',
+          outcome,
+        ]
+      );
+      return NextResponse.json({ data: insert.rows[0] });
     }
+
     return NextResponse.json({ data: result.rows[0] });
   } catch (err) {
     console.error('POST /api/transactions/[id]/outcome error:', err);
